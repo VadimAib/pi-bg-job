@@ -1,0 +1,55 @@
+{
+  "name": "pi-bg-job",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Background jobs for the Pi coding agent: run long commands in the background, get woken once with the exit code and the output, and never poll.",
+  "license": "MIT",
+  "author": "Bia <tribebia@gmail.com>",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VadimAib/pi-bg-job.git"
+  },
+  "homepage": "https://github.com/VadimAib/pi-bg-job#readme",
+  "bugs": {
+    "url": "https://github.com/VadimAib/pi-bg-job/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "background",
+    "jobs",
+    "tasks",
+    "agent"
+  ],
+  "files": [
+    "index.ts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node tests/harness.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
+    "@types/node": "^22.10.0",
+    "typebox": "1.3.27",
+    "typescript": "^5.7.0"
+  }
+}
