@@ -1,6 +1,6 @@
 {
   "name": "pi-bg-job",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Background jobs for the Pi coding agent: run long commands in the background, get woken once with the exit code and the output, and never poll.",
   "license": "MIT",

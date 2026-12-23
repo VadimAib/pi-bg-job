@@ -53,6 +53,11 @@ const ESCAPE_CARRY_MAX = 4096;
 const LOG_MAX_BYTES = 10 * 1024 * 1024;
 /** bgjob_run waits this long for a short command and returns its output inline instead of waking. */
 const FAST_PATH_MS = 3000;
+/**
+ * If bgjob_status is asked about the same running job more often than this, refuse to answer.
+ * This stops a model from polling in a loop instead of waiting for the automatic wake-up.
+ */
+const STATUS_POLL_COOLDOWN_MS = 2000;
 /** Jobs that finish close together are reported in one message. */
 const WAKE_DEBOUNCE_MS = 200;
 /** After a job's shell exits, wait this long for the pipes to drain before reporting. */
@@ -98,6 +103,8 @@ interface Job {
   sandboxLevel: string;
   /** Set once the result reached the model, so a job is reported at most once. */
   reported: boolean;
+  /** Last time bgjob_status was called for this job, to detect polling loops. */
+  lastStatusCheckMs?: number;
   finished: Promise<void>;
 }
 
@@ -1035,6 +1042,25 @@ export default function (pi: ExtensionAPI) {
           isError: true,
         };
       }
+      // Discourage polling loops: if the job is still running and we were just asked about it,
+      // refuse to answer again so the model learns to wait for the automatic wake-up instead.
+      if (job.status === "running" && job.lastStatusCheckMs !== undefined) {
+        const since = Date.now() - job.lastStatusCheckMs;
+        if (since < STATUS_POLL_COOLDOWN_MS) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `${job.id} (${job.name}) · running · ${elapsed(job)}\nYou already checked this job ${Math.round(since / 1000)}s ago. Do not poll: you will be woken automatically with the exit code and the last ${TAIL_DEFAULT} lines when it finishes.`,
+              },
+            ],
+            details: { id: job.id, status: job.status, logPath: job.logPath },
+            isError: true,
+          };
+        }
+      }
+      job.lastStatusCheckMs = Date.now();
+
       const requested = params.lines;
       const count = clamp(
         typeof requested === "number" && Number.isFinite(requested) ? requested : TAIL_DEFAULT,
@@ -1043,8 +1069,13 @@ export default function (pi: ExtensionAPI) {
       );
       const lines = tail(job, count);
       const head = `${job.id} (${job.name}) · ${state(job)} · ${elapsed(job)}\nlog: ${job.logPath}`;
+      const body = `${head}\n${lines.length ? lines.join("\n") : "(no output yet)"}`;
+      const hint =
+        job.status === "running"
+          ? "\nIt is still running. You will be woken automatically with the exit code and the tail when it finishes — do not call bgjob_status again to wait for it."
+          : "";
       return {
-        content: [{ type: "text", text: `${head}\n${lines.length ? lines.join("\n") : "(no output yet)"}` }],
+        content: [{ type: "text", text: `${body}${hint}` }],
         details: { id: job.id, status: job.status, exitCode: job.exitCode, logPath: job.logPath },
       };
     },

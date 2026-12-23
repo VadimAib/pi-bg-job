@@ -23,7 +23,7 @@ The model gets four tools:
 | Tool | What it does |
 | --- | --- |
 | `bgjob_run(command, name?)` | Starts a job and returns its id. Waits up to 3 seconds: a command that finishes in that window comes back inline with its output, and never wakes the agent. |
-| `bgjob_status(id?, lines?)` | State, elapsed time, exit code and the last lines (default 40, max 200). Without an id, lists every job. |
+| `bgjob_status(id?, lines?)` | State, elapsed time, exit code and the last lines (default 40, max 200). Without an id, lists every job. On a still-running job the answer ends with "do not call bgjob_status again to wait for it", and a second check within 2 seconds is refused — a weak model that polls costs one blocked call, not a turn per check. |
 | `bgjob_kill(id)` | Stops a job and its child processes. On Windows a Git Bash shell is re-parented to init, so the shell writes its own pid first and the kill walks that tree with `ps -W`; `taskkill /T` alone would leave the command running. |
 | `bgjob_confinement_status()` | Reports the active sandbox confinement level and policy that background jobs run under. Use it to verify jobs are actually sandboxed before starting sensitive work. |
 

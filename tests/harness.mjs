@@ -1009,5 +1009,35 @@ await scenario("53. confinement refuses to start a job when cwd is outside polic
   }
 });
 
+await scenario("54. bgjob_status tells a polling model to stop and never wakes on status checks", async () => {
+  const { pi } = await boot();
+  await pi.call("bgjob_run", { command: "sleep 10", name: "slow" });
+  // First status check succeeds.
+  const first = await pi.call("bgjob_status", { id: "job1" });
+  assert.equal(first.isError, undefined, "first status check is not an error");
+  const firstBody = text(first);
+  assert.match(firstBody, /running/, "the running job reports its state");
+  // Rapid follow-up checks are refused with a poll-cooldown error.
+  const second = await pi.call("bgjob_status", { id: "job1" });
+  assert.equal(second.isError, true, "rapid re-check is refused");
+  assert.match(text(second), /Do not poll/, "the refusal tells the model not to poll");
+  const third = await pi.call("bgjob_status", { id: "job1" });
+  assert.equal(third.isError, true, "a third rapid re-check is also refused");
+  // Status checks on a running job must not wake the agent.
+  assert.equal(pi.messages.length, 0, "status checks do not wake the agent");
+  // Wait out the 2 s cooldown (STATUS_POLL_COOLDOWN_MS), then a check succeeds again.
+  await sleep(2200);
+  const after = await pi.call("bgjob_status", { id: "job1" });
+  assert.equal(after.isError, undefined, "status check succeeds after cooldown");
+  const body = text(after);
+  assert.match(body, /running/, "the job is still running");
+  assert.match(body, /do not call bgjob_status again/, "the model is told not to poll");
+  // When the job finally finishes, exactly one wake-up arrives with the full result.
+  assert.ok(await waitFor(() => pi.messages.length > 0, 13000), "the wake-up arrives");
+  await sleep(400);
+  assert.equal(pi.messages.length, 1, "exactly one wake-up");
+  assert.match(pi.messages[0].message.content, /finished: exit 0/);
+});
+
 console.log(failures === 0 ? "\nall scenarios passed" : `\n${failures} scenario(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

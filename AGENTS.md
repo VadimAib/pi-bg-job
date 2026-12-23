@@ -31,7 +31,7 @@ tests/harness.mjs headless scenarios, run with node
                   adr/, specs/, tmp/, scratch/
 ```
 
-`index.ts` is the only module — roughly 1260 lines — and it owns everything. There is no second file to touch for a behaviour change. The layers inside it, in call order:
+`index.ts` is the only module — roughly 1290 lines — and it owns everything. There is no second file to touch for a behaviour change. The layers inside it, in call order:
 
 1. `session_start` — captures the environment snapshot, log directory and shell; stops any jobs left by a previous session; prunes logs older than 7 days.
 2. `bgjob_run` — spawns the shell (via `startJob`), returns the id, and either returns inline on the 3 s fast path or registers a wake-up.
@@ -77,7 +77,7 @@ tests/harness.mjs headless scenarios, run with node
 ## Checks
 
 - `npm install` then `npm run typecheck` — `tsc --noEmit` against `index.ts`.
-- `node tests/harness.mjs` — 53 headless scenarios, no Pi and no tokens (the 48th covers a sandboxed job waking with its level and `kill` reaching a grandchild through the wrapper; 49–50 the confinement status tool and the no-setting default; 51–53 the optional pi-confinement integration: canary pass reported, canary failure refuses the job, and a cwd outside the policy refuses the job).
+- `node tests/harness.mjs` — 54 headless scenarios, no Pi and no tokens (the 48th covers a sandboxed job waking with its level and `kill` reaching a grandchild through the wrapper; 49–50 the confinement status tool and the no-setting default; 51–53 the optional pi-confinement integration: canary pass reported, canary failure refuses the job, and a cwd outside the policy refuses the job; 54 a polling model is told to stop and never wakes the agent).
 - Every behavioural change needs a new scenario in `tests/harness.mjs` before it is called finished.
 
 ## Layout
