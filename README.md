@@ -18,7 +18,7 @@ pi -e ./index.ts
 
 ## Tools
 
-The model gets three tools:
+The model gets four tools:
 
 | Tool | What it does |
 | --- | --- |

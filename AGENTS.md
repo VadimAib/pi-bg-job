@@ -6,7 +6,7 @@ Read this before changing the extension.
 
 A Pi extension that runs shell commands in the background. One file: `index.ts`. No build step, no runtime dependencies.
 
-Three tools: `bgjob_run`, `bgjob_status`, `bgjob_kill`. One command: `/bgjob`. One widget key and message type: `pi-bg-job`.
+Four tools: `bgjob_run`, `bgjob_status`, `bgjob_kill`, `bgjob_confinement_status`. One command: `/bgjob`. One widget key and message type: `pi-bg-job`.
 
 A **Job** is a shell command started by `bgjob_run` that outlives the turn that started it. The model is woken once when the job exits, with the exit code and the last lines of output already in the message. The model never polls: `bgjob_status` is for "what is it doing now", never for waiting for a result.
 
@@ -31,7 +31,7 @@ tests/harness.mjs headless scenarios, run with node
                   adr/, specs/, tmp/, scratch/
 ```
 
-`index.ts` is the only module — roughly 875 lines — and it owns everything. There is no second file to touch for a behaviour change. The layers inside it, in call order:
+`index.ts` is the only module — roughly 1260 lines — and it owns everything. There is no second file to touch for a behaviour change. The layers inside it, in call order:
 
 1. `session_start` — captures the environment snapshot, log directory and shell; stops any jobs left by a previous session; prunes logs older than 7 days.
 2. `bgjob_run` — spawns the shell (via `startJob`), returns the id, and either returns inline on the 3 s fast path or registers a wake-up.
@@ -46,7 +46,7 @@ tests/harness.mjs headless scenarios, run with node
 - **Optional pi-confinement integration (opt-in peer).** When `pi-confinement` is installed, `session_start` additionally runs its canary (`runCanary` with the same five real attempts as `/confine test`, through the consumer's shell) and `startJob` refuses sandboxed jobs when the canary fails — fail-closed, like the probe. Every job's cwd is pre-checked with `pathAllowed` (deny-first, advisory) before the spawn. Without the package, only `pi-confinement-core` applies; both are graceful-degrading imports, never load-time errors.
 - The wake message and the status line name the sandbox level: `sandbox: none`, `sandbox: policy` or `sandbox: srt (fs+net)`. `session_shutdown` releases any sandbox resources held outside the process (`pi-confinement-core` `shutdown()`).
 - A job inherits the environment captured at `session_start`, not `process.env` at spawn time. Stale `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL` are dropped from the snapshot, mirroring Pi's bash tool.
-- The three tools run with `executionMode: "sequential"`, so a `bgjob_run` in the same assistant message as a subagent launch cannot race temporary `process.env` changes.
+- The four tools run with `executionMode: "sequential"`, so a `bgjob_run` in the same assistant message as a subagent launch cannot race temporary `process.env` changes.
 - No auto-backgrounding of the built-in `bash` tool: a long command blocks the turn instead of being silently moved into a job (`adr/0003`).
 - Output is capped at 2000 lines / 256 KB in memory per job and 10 MB per log file; ANSI escapes are stripped. Logs may contain secrets and live in `<agent-dir>/tmp/pi-bg-job`, removed after 7 days.
 
