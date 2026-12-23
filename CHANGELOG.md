@@ -1,11 +1,5 @@
 # Changelog
 
-## [0.2.2]
-
-- Release preparation: version bump to 0.2.2, AGENTS.md and .dev/ workspace in place,
-  sandbox (pi-confinement-core/pi-confinement) optional peers confirmed, 54 headless
-  scenarios passing, typecheck clean.
-
 ## [0.2.1]
 
 - Anti-polling contract for weak models (commit a069271): `bgjob_status` on a still-running job now ends with
