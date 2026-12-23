@@ -768,7 +768,9 @@ export default function (pi: ExtensionAPI) {
             confinementProbeError = probe.reason ?? "probe failed";
           }
         } catch (error) {
-          confinementCoreAvailable = true;
+          // pi-confinement-core is not installed or failed to load: degrade to passthrough.
+          // The core was not imported, so shutdown() must not try to import it again.
+          confinementCoreAvailable = false;
           confinementLevel = "none";
           confinementPolicy = undefined;
           confinementProbeError = message(error);
