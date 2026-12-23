@@ -262,6 +262,10 @@ export default function (pi: ExtensionAPI) {
   let confinementLevel: "none" | "policy" | "kernel" = DEFAULT_CONFINEMENT_LEVEL;
   /** Resolved policy for the session; undefined at level "none" (passthrough, no wrap). */
   let confinementPolicy: SandboxPolicy | undefined;
+  /** Set when the policy could not be loaded or the backend failed its probe. */
+  let confinementProbeError: string | undefined;
+  /** Whether pi-confinement-core was successfully imported this session. */
+  let confinementCoreAvailable = false;
   /** Whether the open dialog was opened while a run was active. */
   let promptOpenedWhileBusy = false;
 
@@ -741,36 +745,39 @@ export default function (pi: ExtensionAPI) {
       if (rawLevel === undefined || rawLevel === "none") {
         confinementLevel = "none";
         confinementPolicy = undefined;
+        confinementProbeError = undefined;
       } else if (rawLevel === "policy" || rawLevel === "kernel") {
-        confinementLevel = rawLevel;
-        // The level comes from the setting; the rest of the policy is the default sandbox
-        // policy (empty allow/deny lists, advisory), scoped to this session's cwd. Built
-        // inline so no runtime dependency is pulled when the level is "none".
-        confinementPolicy = {
-          level: rawLevel,
-          allowRead: [],
-          allowWrite: [],
-          denyRead: [],
-          denyWrite: [],
-          deniedDomains: [],
-          allowedDomains: [],
-          allowedCommands: [],
-          env: {},
-          denyEnv: [
-            "*TOKEN*",
-            "*KEY*",
-            "*SECRET*",
-            "*PASSWORD*",
-            "AWS_*",
-            "GITHUB_*",
-            "HEROKU_*",
-          ],
-          cwd: ctx.cwd,
-        };
+        // Load the sandbox policy from the same files pi-confinement reads
+        // (.pi/sandbox.json, then ~/.pi/agent/sandbox.json) and probe the backend.
+        // Fail-closed: on failure, degrade to passthrough and record the error.
+        try {
+          const { loadPolicy, probePolicy } = await import("pi-confinement-core");
+          confinementCoreAvailable = true;
+          confinementPolicy = await loadPolicy(ctx.cwd);
+          // The setting is the user's explicit request: it overrides the level stored
+          // in the policy file. The policy file still supplies all rules (allow/deny
+          // lists, denyEnv, cwd). The probe then proves the backend for that level.
+          confinementPolicy.level = rawLevel;
+          const probe = await probePolicy(confinementPolicy);
+          if (probe.ok) {
+            confinementLevel = probe.level;
+            confinementProbeError = undefined;
+          } else {
+            confinementLevel = "none";
+            confinementPolicy = undefined;
+            confinementProbeError = probe.reason ?? "probe failed";
+          }
+        } catch (error) {
+          confinementCoreAvailable = true;
+          confinementLevel = "none";
+          confinementPolicy = undefined;
+          confinementProbeError = message(error);
+        }
       } else {
         // Unknown value: degrade to passthrough rather than run under a level we don't understand.
         confinementLevel = "none";
         confinementPolicy = undefined;
+        confinementProbeError = undefined;
       }
     } catch (error) {
       shellConfig = undefined;
@@ -785,9 +792,9 @@ export default function (pi: ExtensionAPI) {
     stopAll();
     if (uiContext) setWidget(uiContext, undefined);
     uiContext = undefined;
-    // Release any kernel-level sandbox resources held outside this process (srt-win.exe
-    // helpers and the session lock). Best-effort: a failure here must not stop shutdown.
-    if (confinementLevel !== "none") {
+    // Release any sandbox resources held outside this process (srt-win.exe helpers,
+    // the session lock). Best-effort: a failure here must not stop shutdown.
+    if (confinementCoreAvailable) {
       try {
         const { shutdown } = await import("pi-confinement-core");
         await shutdown();
@@ -997,6 +1004,42 @@ export default function (pi: ExtensionAPI) {
       return {
         content: [{ type: "text", text: `Stopped ${job.id} (${job.name}).` }],
         details: { id: job.id, status: job.status },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "bgjob_confinement_status",
+    label: "Background job confinement status",
+    description:
+      "Report the active sandbox confinement level and policy that background jobs run under. " +
+      "Use this to verify jobs are actually sandboxed before starting sensitive work.",
+    promptSnippet: "bgjob_confinement_status - report the sandbox level and policy for background jobs",
+    executionMode: "sequential",
+    parameters: Type.Object({}),
+    async execute(): Promise<AgentToolResult<JobDetails>> {
+      const lines = [
+        `level: ${confinementLevel}`,
+        `core: ${confinementCoreAvailable ? "available" : "not imported"}`,
+      ];
+      if (confinementProbeError !== undefined) {
+        lines.push(`probe error: ${confinementProbeError}`);
+      }
+      if (confinementPolicy) {
+        const p = confinementPolicy;
+        lines.push(`policy cwd: ${p.cwd}`);
+        lines.push(`allowRead: ${p.allowRead.join(", ") || "(none)"}`);
+        lines.push(`allowWrite: ${p.allowWrite.join(", ") || "(none)"}`);
+        lines.push(`denyRead: ${p.denyRead.join(", ") || "(none)"}`);
+        lines.push(`denyWrite: ${p.denyWrite.join(", ") || "(none)"}`);
+        lines.push(`allowedDomains: ${p.allowedDomains.join(", ") || "(none)"}`);
+        lines.push(`deniedDomains: ${p.deniedDomains.join(", ") || "(none)"}`);
+        lines.push(`allowedCommands: ${p.allowedCommands.join(", ") || "(none)"}`);
+        lines.push(`denyEnv: ${p.denyEnv.join(", ") || "(none)"}`);
+      }
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: {},
       };
     },
   });

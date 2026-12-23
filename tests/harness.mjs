@@ -84,8 +84,32 @@ const stubs = {
    * and the kernel level names itself "srt (fs+net)" — this stub mirrors that contract so
    * the extension's sandbox wiring (startJob wrap, level in the wake message and widget,
    * kill of the wrapper, shutdown teardown) is exercised for real.
+   *
+   * loadPolicy returns the default advisory policy (no sandbox.json exists in the harness
+   * tmp dir), and probePolicy reports ok so the extension proceeds to wrap spawns.
    */
   "pi-confinement-core": `
+    export async function loadPolicy(cwd) {
+      return {
+        level: "none",
+        allowRead: [],
+        allowWrite: [],
+        denyRead: [],
+        denyWrite: [],
+        deniedDomains: [],
+        allowedDomains: [],
+        allowedCommands: [],
+        env: {},
+        denyEnv: [
+          "*TOKEN*", "*KEY*", "*SECRET*", "*PASSWORD*",
+          "AWS_*", "GITHUB_*", "HEROKU_*",
+        ],
+        cwd: cwd ?? process.cwd(),
+      };
+    }
+    export async function probePolicy(policy) {
+      return { ok: true, level: policy.level };
+    }
     export async function wrapSpawn(spec, policy) {
       return { ...spec, describe: policy.level === "kernel" ? "srt (fs+net)" : "policy" };
     }
@@ -874,6 +898,31 @@ await scenario("48. sandboxed job wakes with its level; kill reaches grandchild 
   } finally {
     delete process.env.PI_TEST_CONFINEMENT;
   }
+});
+
+await scenario("49. bgjob_confinement_status reports the active level and policy", async () => {
+  process.env.PI_TEST_CONFINEMENT = "policy";
+  try {
+    const { pi } = await boot();
+    const result = await pi.call("bgjob_confinement_status", {});
+    const text = result.content.map((part) => part.text ?? "").join("\n");
+    assert.match(text, /level: policy/, "reports the active confinement level");
+    assert.match(text, /core: available/, "reports the core is available");
+    assert.match(text, /policy cwd:/, "reports the policy cwd");
+    assert.match(text, /denyEnv:/, "reports the denyEnv patterns");
+  } finally {
+    delete process.env.PI_TEST_CONFINEMENT;
+  }
+});
+
+await scenario("50. confinement stays none without a setting; core is not imported", async () => {
+  // Without PI_TEST_CONFINEMENT the setting is undefined, so the extension stays at "none"
+  // and never imports pi-confinement-core (zero runtime dependencies at the default level).
+  const { pi } = await boot();
+  const result = await pi.call("bgjob_confinement_status", {});
+  const text = result.content.map((part) => part.text ?? "").join("\n");
+  assert.match(text, /level: none/, "reports none when no confinement requested");
+  assert.match(text, /core: not imported/, "does not import the core at the default level");
 });
 
 console.log(failures === 0 ? "\nall scenarios passed" : `\n${failures} scenario(s) failed`);

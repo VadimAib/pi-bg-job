@@ -2,14 +2,18 @@
 
 ## [Unreleased]
 
-- Optional sandbox via `pi-confinement-core` (optional peer dependency, not installed by default).
+- Sandbox via `pi-confinement-core` (optional peer dependency, not imported by default).
   New setting `confinementLevel`: `"none"` (default, passthrough, zero runtime dependencies),
-  `"policy"` or `"kernel"` — read once at `session_start`. Non-`none` levels wrap the single spawn
-  in `startJob` through `wrapSpawn` (fail-closed: a failed probe throws, job never starts
-  unsandboxed). The wake message and status line name the level (`sandbox: none` / `policy` /
-  `srt (fs+net)`); `session_shutdown` releases kernel resources (`shutdown()`). Windows `killJob`
-  tree-kills the wrapper pid at kernel level. New setting and scenario documented; no behavior
-  change at the default `none` level.
+  `"policy"` or `"kernel"` — read once at `session_start`. The sandbox policy is loaded from
+  `.pi/sandbox.json` and `~/.pi/agent/sandbox.json` via `loadPolicy` (the same files the
+  `pi-confinement` extension reads), so both extensions share one configuration. The backend is
+  proven with `probePolicy` before any spawn is wrapped (fail-closed: a failed probe degrades to
+  `"none"` and records the error; the job is never started unsandboxed). Non-`none` levels wrap the
+  single spawn in `startJob` through `wrapSpawn`. The wake message and status line name the level
+  (`sandbox: none` / `policy` / `srt (fs+net)`); `session_shutdown` releases sandbox resources
+  (`shutdown()`). Windows `killJob` tree-kills the wrapper pid at kernel level. New tool
+  `bgjob_confinement_status` reports the active level and policy. No behavior change at the
+  default `none` level.
 
 ## [0.1.0]
 

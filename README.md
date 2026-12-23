@@ -25,6 +25,7 @@ The model gets three tools:
 | `bgjob_run(command, name?)` | Starts a job and returns its id. Waits up to 3 seconds: a command that finishes in that window comes back inline with its output, and never wakes the agent. |
 | `bgjob_status(id?, lines?)` | State, elapsed time, exit code and the last lines (default 40, max 200). Without an id, lists every job. |
 | `bgjob_kill(id)` | Stops a job and its child processes. On Windows a Git Bash shell is re-parented to init, so the shell writes its own pid first and the kill walks that tree with `ps -W`; `taskkill /T` alone would leave the command running. |
+| `bgjob_confinement_status()` | Reports the active sandbox confinement level and policy that background jobs run under. Use it to verify jobs are actually sandboxed before starting sensitive work. |
 
 When a job exits, Pi receives one message:
 
@@ -105,7 +106,7 @@ so a lost `ui_prompt_end` cannot block wakes forever.
 node tests/harness.mjs
 ```
 
-48 headless scenarios, no Pi and no tokens: the fast path, one wake-up per job, exit codes, killing a
+50 headless scenarios, no Pi and no tokens: the fast path, one wake-up per job, exit codes, killing a
 process tree, batching, delivery while the agent is busy, delivery after an abort, the memory ring
 against the log file, unknown ids, shutdown, the widget ticker, a broken shell path, `/bgjob` with no
 jobs, ANSI stripping, the cap on finished jobs, the CPU cost, the viewer, the `/bgjob` list with
@@ -116,8 +117,10 @@ across writes, the ninth-job refusal, `/bgjob kill`, an empty command, the line-
 folded widget, viewer scrolling, the quiet flag reset, namespaced names next to a subagent and
 background extension, an in-process child session, the environment snapshot, stale session metadata,
 the log directory snapshot, a dialog opened while idle, a lost dialog end, sequential execution, the
-old `bg1` alias, a grandchild that outlives the shell on Windows, `/bgjob` without a terminal, and a
-sandboxed job waking with its level plus `kill` reaching a grandchild through the wrapper.
+old `bg1` alias, a grandchild that outlives the shell on Windows, `/bgjob` without a terminal, a
+sandboxed job waking with its level plus `kill` reaching a grandchild through the wrapper, the
+confinement status tool reporting the active level and policy, and staying at `none` without importing
+the sandbox core when no level is requested.
 
 The harness borrows the real shell resolution and escape stripping from your Pi installation. It finds
 it automatically; set `PI_INSTALL` to its `node_modules` directory if it cannot.
@@ -128,7 +131,12 @@ it automatically; set `PI_INSTALL` to its `node_modules` directory if it cannot.
 
 2026-12-22 — version 0.1.0 (npm). Added optional `confinementLevel` setting (`none`/`policy`/`kernel`)
 via optional peer `pi-confinement-core`; wake message and widget name the sandbox level; new
-harness scenario 48. No runtime dependency at the default `none` level.
+harness scenario 48. The sandbox policy is now loaded from `.pi/sandbox.json` and
+`~/.pi/agent/sandbox.json` via `loadPolicy` (same files the `pi-confinement` extension reads), and
+the backend is proven with `probePolicy` before any spawn is wrapped. Fail-closed: a failed probe
+degrades to `"none"` and records the error. New tool `bgjob_confinement_status` reports the active
+level and policy. New harness scenarios 49 and 50. No runtime dependency at the default `none`
+level.
 
 ## License
 
