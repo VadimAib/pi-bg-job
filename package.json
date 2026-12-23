@@ -1,6 +1,6 @@
 {
   "name": "pi-bg-job",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Background jobs for the Pi coding agent: run long commands in the background, get woken once with the exit code and the output, and never poll.",
   "license": "MIT",
@@ -48,11 +48,21 @@
     "pi-confinement": "^0.1.0"
   },
   "peerDependenciesMeta": {
-    "@earendil-works/pi-coding-agent": { "optional": true },
-    "@earendil-works/pi-tui": { "optional": true },
-    "typebox": { "optional": true },
-    "pi-confinement-core": { "optional": true },
-    "pi-confinement": { "optional": true }
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    },
+    "typebox": {
+      "optional": true
+    },
+    "pi-confinement-core": {
+      "optional": true
+    },
+    "pi-confinement": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
