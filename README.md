@@ -111,7 +111,7 @@ so a lost `ui_prompt_end` cannot block wakes forever.
 node tests/harness.mjs
 ```
 
-53 headless scenarios, no Pi and no tokens: the fast path, one wake-up per job, exit codes, killing a
+54 headless scenarios, no Pi and no tokens: the fast path, one wake-up per job, exit codes, killing a
 process tree, batching, delivery while the agent is busy, delivery after an abort, the memory ring
 against the log file, unknown ids, shutdown, the widget ticker, a broken shell path, `/bgjob` with no
 jobs, ANSI stripping, the cap on finished jobs, the CPU cost, the viewer, the `/bgjob` list with
@@ -127,7 +127,9 @@ sandboxed job waking with its level plus `kill` reaching a grandchild through th
 confinement status tool reporting the active level and policy, staying at `none` without importing
 the sandbox core when no level is requested, the pi-confinement extension being available and the
 canary passing, refusal to start a job when the canary fails, and refusal to start a job when the
-cwd is outside the policy boundary.
+cwd is outside the policy boundary. Scenario 54 additionally asserts that rapid `bgjob_status`
+checks on a running job return `isError: true` with "Do not poll", never wake the agent, and that a
+check after the 2 s cooldown succeeds — followed by exactly one wake-up when the job completes.
 
 The harness borrows the real shell resolution and escape stripping from your Pi installation. It finds
 it automatically; set `PI_INSTALL` to its `node_modules` directory if it cannot.
@@ -135,6 +137,8 @@ it automatically; set `PI_INSTALL` to its `node_modules` directory if it cannot.
 `npm run typecheck` needs `npm install` first.
 
 ## Last update
+
+2026-12-22 — version 0.2.1 (commit a069271). Anti-polling contract for weak models: `bgjob_status` on a still-running job records `lastStatusCheckMs`, and a second check for the same running job within 2 s (`STATUS_POLL_COOLDOWN_MS`) is refused with `isError: true` and a "Do not poll" reason. A polling loop costs one blocked call instead of a full turn per check. The extension itself never polls — the only timers are the 1 s widget redraw, the 200 ms wake debounce and the 150 ms drain, all `unref`'d. Harness scenario 54 asserts three refused checks, no wake-ups during polling, a successful check after cooldown, and exactly one wake-up on completion. All 54 headless scenarios pass; `tsc --noEmit` is clean.
 
 2026-12-22 — version 0.1.0 (npm). Added optional `confinementLevel` setting (`none`/`policy`/`kernel`)
 via optional peer `pi-confinement-core`; wake message and widget name the sandbox level; new

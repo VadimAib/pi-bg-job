@@ -1,17 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.1]
 
-- Anti-polling contract for weak models: `bgjob_status` on a still-running job now ends with
+- Anti-polling contract for weak models (commit a069271): `bgjob_status` on a still-running job now ends with
   "It is still running. You will be woken automatically … do not call bgjob_status again to wait
   for it.", so the warning is in the place the model actually reads while deciding to check again
   — not only in the `bgjob_run` result it has already scrolled past. A job records
   `lastStatusCheckMs`; a second status check for the same running job within 2 s
   (`STATUS_POLL_COOLDOWN_MS`) is refused with `isError: true` and a "Do not poll" reason, which
-  makes a polling loop cost one blocked call instead of a full turn per check. New harness
-  scenario 54 asserts: three status checks on a running job never wake the agent, the refusal
-  carries the reason, a check after the cooldown succeeds, and exactly one wake-up follows the
-  completion.
+  makes a polling loop cost one blocked call instead of a full turn per check. Harness scenario 54
+  asserts: three status checks on a running job never wake the agent, the refusal carries the reason,
+  a check after the cooldown succeeds, and exactly one wake-up follows the completion.
+  Verified end-to-end: `pi --version` shows 0.2.1, all 54 headless scenarios pass (`node tests/harness.mjs`),
+  and `tsc --noEmit` is clean.
 - Sandbox via `pi-confinement-core` (optional peer dependency, not imported by default).
   New setting `confinementLevel`: `"none"` (default, passthrough, zero runtime dependencies),
   `"policy"` or `"kernel"` — read once at `session_start`. The sandbox policy is loaded from
