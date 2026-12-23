@@ -23,7 +23,7 @@
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, readdirSync, readFileSync, rmSync, statSync, type WriteStream } from "node:fs";
-import { constants as osConstants } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
@@ -266,6 +266,20 @@ export default function (pi: ExtensionAPI) {
   let confinementProbeError: string | undefined;
   /** Whether pi-confinement-core was successfully imported this session. */
   let confinementCoreAvailable = false;
+  /** Whether the pi-confinement extension package is available for utility imports. */
+  let confinementExtensionAvailable = false;
+  /** Whether the canary verification passed at session start (confinement actually enforced). */
+  let confinementCanaryPassed = false;
+  /** Canary error message, if any. */
+  let confinementCanaryError: string | undefined;
+  /** `pathAllowed` imported from pi-confinement, if the package is installed. */
+  let confinementPathAllowed: ((path: string, policy: SandboxPolicy, ctx: { cwd: string; sessionAllow?: string[]; sessionDeny?: string[] }) => boolean) | undefined;
+  /** `runCanary` imported from pi-confinement, if the package is installed. */
+  let confinementRunCanary: ((policy: SandboxPolicy, exec: (spec: { command: string; args: string[]; cwd: string; env: Record<string, string> }) => Promise<{ ok: boolean; output: string; timedOut?: boolean }>, opts: { deniedPath: string; deniedDomain: string; shell?: { shell: string; args: string[]; commandTransport?: "env" | "argv" | "stdin" } }) => Promise<{ pass: boolean; lines: string[] }>) | undefined;
+  /** `pickDeniedPath` imported from pi-confinement, if the package is installed. */
+  let confinementPickDeniedPath: ((policy: SandboxPolicy, home: string) => string) | undefined;
+  /** `pickDeniedDomain` imported from pi-confinement, if the package is installed. */
+  let confinementPickDeniedDomain: ((policy: SandboxPolicy) => string) | undefined;
   /** Whether the open dialog was opened while a run was active. */
   let promptOpenedWhileBusy = false;
 
@@ -321,6 +335,20 @@ export default function (pi: ExtensionAPI) {
         : command;
     const args = transport === "argv" ? [...shell.args, tracked] : shell.args;
     const env = transport === "env" ? { ...jobEnv, [SHELL_COMMAND_ENV_VAR]: tracked } : jobEnv;
+
+    // Fail-closed: if the canary proved confinement does not enforce, refuse to start
+    // sandboxed jobs rather than running them unsandboxed.
+    if (confinementLevel !== "none" && !confinementCanaryPassed) {
+      throw new Error(
+        `confinement: canary failed, refusing to start unsandboxed: ${confinementCanaryError ?? "unknown reason"}`,
+      );
+    }
+    // Advisory path pre-check: the job's cwd must be inside the policy's allow/deny boundary.
+    if (confinementLevel !== "none" && confinementPathAllowed && confinementPolicy) {
+      if (!confinementPathAllowed(cwd, confinementPolicy, { cwd, sessionAllow: [], sessionDeny: [] })) {
+        throw new Error(`confinement: cwd outside policy: ${cwd}`);
+      }
+    }
 
     // Sandbox wrap: only pulled in when the level is not "none" (zero runtime dependencies
     // at the default level). Fail-closed: a failed probe throws, and the job is never started
@@ -762,6 +790,50 @@ export default function (pi: ExtensionAPI) {
           if (probe.ok) {
             confinementLevel = probe.level;
             confinementProbeError = undefined;
+            // Try to import utility functions from pi-confinement (the extension package).
+            // Optional: if not installed, degrade to pi-confinement-core directly.
+            try {
+              const mod = await import("pi-confinement");
+              confinementExtensionAvailable = true;
+              confinementPathAllowed = mod.pathAllowed;
+              confinementRunCanary = mod.runCanary;
+              confinementPickDeniedPath = mod.pickDeniedPath;
+              confinementPickDeniedDomain = mod.pickDeniedDomain;
+              // Run the canary to prove confinement actually works before allowing sandboxed jobs.
+              // Fail-closed: if the canary fails, jobs are not started unsandboxed.
+              if (confinementLevel !== "none" && confinementPolicy) {
+                const shellLike: { shell: string; args: string[]; commandTransport?: "env" | "argv" | "stdin" } = {
+                  shell: shellConfig!.shell,
+                  args: shellConfig!.args,
+                  commandTransport: shellConfig!.commandTransport as "env" | "argv" | "stdin" | undefined,
+                };
+                const canaryExec = async (spec: { command: string; args: string[]; cwd: string; env: Record<string, string> }): Promise<{ ok: boolean; output: string; timedOut?: boolean }> => {
+                  const { wrapSpawn } = await import("pi-confinement-core");
+                  const wrapped = await wrapSpawn(spec, confinementPolicy!);
+                  const child = spawn(wrapped.command, wrapped.args, { cwd: wrapped.cwd, env: wrapped.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+                  let output = "";
+                  const onData = (chunk: Buffer): void => { output += chunk.toString("utf8"); };
+                  child.stdout?.on("data", onData);
+                  child.stderr?.on("data", onData);
+                  const result = await new Promise<{ ok: boolean; output: string; timedOut?: boolean }>((resolve) => {
+                    const timer = setTimeout(() => { try { child.kill(); } catch {}; resolve({ ok: false, output, timedOut: true }); }, 10000);
+                    child.once("exit", (code) => { clearTimeout(timer); resolve({ ok: code === 0, output }); });
+                  });
+                  return result;
+                };
+                const canary = await confinementRunCanary!(confinementPolicy, canaryExec, {
+                  deniedPath: confinementPickDeniedPath!(confinementPolicy, homedir()),
+                  deniedDomain: confinementPickDeniedDomain!(confinementPolicy),
+                  shell: shellLike,
+                });
+                confinementCanaryPassed = canary.pass;
+                if (!canary.pass) {
+                  confinementCanaryError = canary.lines.join("; ");
+                }
+              }
+            } catch {
+              // pi-confinement is not installed: no extension-level utilities.
+            }
           } else {
             confinementLevel = "none";
             confinementPolicy = undefined;
@@ -1023,9 +1095,16 @@ export default function (pi: ExtensionAPI) {
       const lines = [
         `level: ${confinementLevel}`,
         `core: ${confinementCoreAvailable ? "available" : "not imported"}`,
+        `extension: ${confinementExtensionAvailable ? "available" : "not imported"}`,
       ];
       if (confinementProbeError !== undefined) {
         lines.push(`probe error: ${confinementProbeError}`);
+      }
+      if (confinementLevel !== "none") {
+        lines.push(`canary: ${confinementCanaryPassed ? "pass" : "fail"}`);
+        if (confinementCanaryError !== undefined) {
+          lines.push(`canary error: ${confinementCanaryError}`);
+        }
       }
       if (confinementPolicy) {
         const p = confinementPolicy;

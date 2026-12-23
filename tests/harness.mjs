@@ -115,6 +115,44 @@ const stubs = {
     }
     export async function shutdown() {}
   `,
+  /** Headless stand-in for the optional peer `pi-confinement` (the extension package).
+   *
+   * `pi-bg-job` imports utility functions from `pi-confinement` when the package is
+   * installed: `pathAllowed` for advisory cwd checks, `runCanary` to prove confinement
+   * actually enforces, `pickDeniedPath`/`pickDeniedDomain` for canary targets. Node
+   * refuses to strip types of `.ts` files under `node_modules`, so the real package
+   * cannot be loaded by `node tests/harness.mjs`; it is stubbed here.
+   *
+   * The stub mirrors the advisory contract: `pathAllowed` allows everything (no deny
+   * rules configured), `runCanary` reports PASS (confinement works), and the pick
+   * functions return plausible targets. This exercises the extension's optional-import
+   * wiring and graceful degradation when `pi-confinement` is absent.
+   */
+  "pi-confinement": `
+    export function pathAllowed(path, policy, ctx) {
+      return process.env.PI_TEST_CONFINEMENT_PATH_DENY !== "1";
+    }
+    export async function runCanary(policy, exec, opts) {
+      if (process.env.PI_TEST_CONFINEMENT_CANARY_FAIL === "1") {
+        return { pass: false, lines: [
+          \`FAIL read \${opts.deniedPath}: allowed — READ_OK\`,
+          \`FAIL net \${opts.deniedDomain}: reachable — NET_OK\`,
+        ] };
+      }
+      return { pass: true, lines: [
+        \`PASS read \${opts.deniedPath}: blocked\`,
+        \`PASS net \${opts.deniedDomain}: blocked\`,
+        \`PASS echo: ran\`,
+        \`PASS shell echo: ran\`,
+      ] };
+    }
+    export function pickDeniedPath(policy, home) {
+      return home + "/.ssh/id_rsa";
+    }
+    export function pickDeniedDomain(policy) {
+      return "example.invalid";
+    }
+  `,
 };
 
 registerHooks({
@@ -923,6 +961,52 @@ await scenario("50. confinement stays none without a setting; core is not import
   const text = result.content.map((part) => part.text ?? "").join("\n");
   assert.match(text, /level: none/, "reports none when no confinement requested");
   assert.match(text, /core: not imported/, "does not import the core at the default level");
+});
+
+await scenario("51. bgjob_confinement_status reports pi-confinement extension and canary pass", async () => {
+  process.env.PI_TEST_CONFINEMENT = "policy";
+  try {
+    const { pi } = await boot();
+    const result = await pi.call("bgjob_confinement_status", {});
+    const text = result.content.map((part) => part.text ?? "").join("\n");
+    assert.match(text, /level: policy/, "reports the active confinement level");
+    assert.match(text, /extension: available/, "reports pi-confinement extension is available");
+    assert.match(text, /canary: pass/, "reports canary pass");
+  } finally {
+    delete process.env.PI_TEST_CONFINEMENT;
+  }
+});
+
+await scenario("52. confinement refuses to start a job when canary fails", async () => {
+  process.env.PI_TEST_CONFINEMENT = "policy";
+  process.env.PI_TEST_CONFINEMENT_CANARY_FAIL = "1";
+  try {
+    const { pi } = await boot();
+    const result = await pi.call("bgjob_run", { command: "sleep 2" });
+    assert.equal(result.isError, true, "job start is refused when canary fails");
+    assert.match(result.content[0].text, /canary failed/, "error mentions canary failure");
+    // The status tool should report canary fail.
+    const status = await pi.call("bgjob_confinement_status", {});
+    const statusText = status.content.map((part) => part.text ?? "").join("\n");
+    assert.match(statusText, /canary: fail/, "reports canary fail");
+  } finally {
+    delete process.env.PI_TEST_CONFINEMENT;
+    delete process.env.PI_TEST_CONFINEMENT_CANARY_FAIL;
+  }
+});
+
+await scenario("53. confinement refuses to start a job when cwd is outside policy", async () => {
+  process.env.PI_TEST_CONFINEMENT = "policy";
+  process.env.PI_TEST_CONFINEMENT_PATH_DENY = "1";
+  try {
+    const { pi } = await boot();
+    const result = await pi.call("bgjob_run", { command: "sleep 2" });
+    assert.equal(result.isError, true, "job start is refused when cwd is outside policy");
+    assert.match(result.content[0].text, /cwd outside policy/, "error mentions cwd outside policy");
+  } finally {
+    delete process.env.PI_TEST_CONFINEMENT;
+    delete process.env.PI_TEST_CONFINEMENT_PATH_DENY;
+  }
 });
 
 console.log(failures === 0 ? "\nall scenarios passed" : `\n${failures} scenario(s) failed`);

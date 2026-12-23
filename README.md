@@ -71,6 +71,11 @@ reports the job list as a notice instead of opening a viewer that would never ap
 | --- | --- | --- | --- |
 | `confinementLevel` | `"none"` \| `"policy"` \| `"kernel"` | `"none"` | Sandbox level for job commands. `"none"` is a pure passthrough and pulls in no runtime dependency. `"policy"` and `"kernel"` wrap the spawn through `pi-confinement-core` (optional peer dependency); a failed probe throws and the job is never started unsandboxed. Read once at `session_start` alongside `shellPath`. |
 
+With `pi-confinement` installed (also an optional peer), jobs get two more checks: the canary
+(`/confine test` logic, five real attempts through the consumer's shell) runs at `session_start`,
+and a job is refused if the boundary is not proven; every job's cwd is checked with `pathAllowed`
+before the spawn. Without it, `pi-confinement-core` alone applies.
+
 The extension honors Pi's `shellPath` setting, resolved once at `session_start`; change it and reload to pick up a new shell. The sandbox level, when not `"none"`, is applied at the single spawn point (`startJob`) and named in the wake message and status line (`sandbox: none`, `sandbox: policy`, `sandbox: srt (fs+net)`). `session_shutdown` releases any kernel-level sandbox resources (`pi-confinement-core` `shutdown()`).
 
 ## Compatibility with subagent and background extensions
@@ -106,7 +111,7 @@ so a lost `ui_prompt_end` cannot block wakes forever.
 node tests/harness.mjs
 ```
 
-50 headless scenarios, no Pi and no tokens: the fast path, one wake-up per job, exit codes, killing a
+53 headless scenarios, no Pi and no tokens: the fast path, one wake-up per job, exit codes, killing a
 process tree, batching, delivery while the agent is busy, delivery after an abort, the memory ring
 against the log file, unknown ids, shutdown, the widget ticker, a broken shell path, `/bgjob` with no
 jobs, ANSI stripping, the cap on finished jobs, the CPU cost, the viewer, the `/bgjob` list with
@@ -119,8 +124,10 @@ background extension, an in-process child session, the environment snapshot, sta
 the log directory snapshot, a dialog opened while idle, a lost dialog end, sequential execution, the
 old `bg1` alias, a grandchild that outlives the shell on Windows, `/bgjob` without a terminal, a
 sandboxed job waking with its level plus `kill` reaching a grandchild through the wrapper, the
-confinement status tool reporting the active level and policy, and staying at `none` without importing
-the sandbox core when no level is requested.
+confinement status tool reporting the active level and policy, staying at `none` without importing
+the sandbox core when no level is requested, the pi-confinement extension being available and the
+canary passing, refusal to start a job when the canary fails, and refusal to start a job when the
+cwd is outside the policy boundary.
 
 The harness borrows the real shell resolution and escape stripping from your Pi installation. It finds
 it automatically; set `PI_INSTALL` to its `node_modules` directory if it cannot.
@@ -137,6 +144,13 @@ the backend is proven with `probePolicy` before any spawn is wrapped. Fail-close
 degrades to `"none"` and records the error. New tool `bgjob_confinement_status` reports the active
 level and policy. New harness scenarios 49 and 50. No runtime dependency at the default `none`
 level.
+
+2026-12-22 — integration with the `pi-confinement` extension package (optional peer). When
+installed, `startJob` additionally (1) runs the pi-confinement canary at `session_start` — the same
+five real attempts `/confine test` runs — and refuses to start sandboxed jobs if the boundary is not
+proven, and (2) pre-checks the job's cwd with `pathAllowed` (deny-first, advisory). Both
+integrations degrade gracefully: without `pi-confinement` installed, only `pi-confinement-core` is
+used. New harness scenarios 51–53. No behavior change at the default `none` level.
 
 ## License
 

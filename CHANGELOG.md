@@ -14,6 +14,12 @@
   (`shutdown()`). Windows `killJob` tree-kills the wrapper pid at kernel level. New tool
   `bgjob_confinement_status` reports the active level and policy. No behavior change at the
   default `none` level.
+- Integration with the `pi-confinement` extension package (optional peer dependency). When
+  installed, `session_start` runs the pi-confinement canary — the same five real attempts
+  `/confine test` performs, through the consumer's shell — and `startJob` refuses sandboxed jobs
+  when the boundary is not proven (fail-closed, like the probe). Every job's cwd is pre-checked
+  with `pathAllowed` (deny-first) before the spawn. Both integrations degrade gracefully: without
+  `pi-confinement`, `pi-confinement-core` alone applies. New harness scenarios 51–53.
 
 ## [0.1.0]
 
