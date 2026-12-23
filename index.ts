@@ -37,9 +37,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import type { SandboxPolicy } from "pi-confinement-core";
 
 /** Refuse to start more than this many jobs at once. */
 const MAX_JOBS = 8;
+/** Sandbox level requested by the user setting, default "none" (passthrough, no confinement). */
+const DEFAULT_CONFINEMENT_LEVEL: "none" | "policy" | "kernel" = "none";
 /** Lines kept in memory per job, for bgjob_status and the viewer. */
 const RING_LINES = 2000;
 /** Bytes kept in memory per job. */
@@ -91,6 +94,8 @@ interface Job {
   partial: string;
   logBytes: number;
   logStream?: WriteStream;
+  /** Sandbox level this job ran under: "none" | "policy" | "srt (fs+net)". */
+  sandboxLevel: string;
   /** Set once the result reached the model, so a job is reported at most once. */
   reported: boolean;
   finished: Promise<void>;
@@ -253,6 +258,10 @@ export default function (pi: ExtensionAPI) {
   /** The shell resolved at session_start, or the error that resolving it produced. */
   let shellConfig: ReturnType<typeof getShellConfig> | undefined;
   let shellError: string | undefined;
+  /** Sandbox level for this session, from the `confinementLevel` setting: "none" | "policy" | "kernel". */
+  let confinementLevel: "none" | "policy" | "kernel" = DEFAULT_CONFINEMENT_LEVEL;
+  /** Resolved policy for the session; undefined at level "none" (passthrough, no wrap). */
+  let confinementPolicy: SandboxPolicy | undefined;
   /** Whether the open dialog was opened while a run was active. */
   let promptOpenedWhileBusy = false;
 
@@ -285,7 +294,11 @@ export default function (pi: ExtensionAPI) {
 
   const logDir = (): string => join(getAgentDir(), "tmp", "pi-bg-job");
 
-  const startJob = (command: string, name: string, cwd: string): Job => {
+  const startJob = async (
+    command: string,
+    name: string,
+    cwd: string,
+  ): Promise<Job> => {
     if (!shellConfig) throw new Error(shellError ?? "The shell is not available.");
     const shell = shellConfig;
     const transport = shell.commandTransport ?? "argv";
@@ -305,9 +318,30 @@ export default function (pi: ExtensionAPI) {
     const args = transport === "argv" ? [...shell.args, tracked] : shell.args;
     const env = transport === "env" ? { ...jobEnv, [SHELL_COMMAND_ENV_VAR]: tracked } : jobEnv;
 
-    const child = spawn(shell.shell, args, {
-      cwd,
-      env,
+    // Sandbox wrap: only pulled in when the level is not "none" (zero runtime dependencies
+    // at the default level). Fail-closed: a failed probe throws, and the job is never started
+    // unsandboxed.
+    let spawnCommand = shell.shell;
+    let spawnArgs = args;
+    let spawnCwd = cwd;
+    let spawnEnv: Record<string, string> = env as Record<string, string>;
+    let sandboxLevel = "none";
+    if (confinementLevel !== "none" && confinementPolicy) {
+      const { wrapSpawn } = await import("pi-confinement-core");
+      const spec = await wrapSpawn(
+        { command: shell.shell, args, cwd, env: env as Record<string, string> },
+        confinementPolicy,
+      );
+      spawnCommand = spec.command;
+      spawnArgs = spec.args;
+      spawnCwd = spec.cwd;
+      spawnEnv = spec.env;
+      sandboxLevel = spec.describe;
+    }
+
+    const child = spawn(spawnCommand, spawnArgs, {
+      cwd: spawnCwd,
+      env: spawnEnv,
       stdio: [transport === "stdin" ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
       // A process group of its own, so a kill reaches the children too. Windows uses taskkill /T.
@@ -335,6 +369,7 @@ export default function (pi: ExtensionAPI) {
       bytes: 0,
       partial: "",
       logBytes: 0,
+      sandboxLevel,
       reported: false,
       finished,
     };
@@ -476,6 +511,21 @@ export default function (pi: ExtensionAPI) {
     if (pid === undefined) return;
     if (process.platform === "win32") {
       const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+      // At the kernel level the spawned pid is the wrapper (srt-win.exe -> cmd.exe -> shell),
+      // so a tree-kill on it reaches the shell and every grandchild. At other levels the spawned
+      // pid is the shell itself, and the pid-file / ps -W path below handles the Git Bash case.
+      if (job.sandboxLevel === "srt (fs+net)") {
+        try {
+          spawnSync(taskkill, ["/F", "/T", "/PID", String(pid)], {
+            stdio: "ignore",
+            windowsHide: true,
+            timeout: 1500,
+          });
+        } catch {
+          // Nothing else to try on Windows.
+        }
+        return;
+      }
       const pidFile = pidFileOf(job.logPath);
       // Collect the tree first: once the shell dies its children are re-parented to init and the
       // tree `taskkill /T` cannot see is gone for good.
@@ -533,7 +583,7 @@ export default function (pi: ExtensionAPI) {
   const describe = (job: Job): string => {
     const lines = tail(job, TAIL_DEFAULT);
     const body = lines.length ? lines.join("\n") : "(no output)";
-    return `Background job ${job.id} (${job.name}) finished: ${state(job)}, ${elapsed(job)}.\nLast ${lines.length} lines:\n${body}\nlog: ${job.logPath}`;
+    return `Background job ${job.id} (${job.name}) finished: ${state(job)}, ${elapsed(job)} [sandbox: ${job.sandboxLevel}].\nLast ${lines.length} lines:\n${body}\nlog: ${job.logPath}`;
   };
 
   const flush = (): void => {
@@ -586,8 +636,12 @@ export default function (pi: ExtensionAPI) {
     }
     const rows =
       live.length <= MAX_WIDGET_ROWS
-        ? live.map((job) => `▸ ${job.id} ${job.name} · ${elapsed(job)}`)
-        : [`▸ ${live.length} jobs · ${elapsed(live[0])}`];
+        ? live.map(
+            (job) => `▸ ${job.id} ${job.name} · ${elapsed(job)} · sandbox: ${job.sandboxLevel}`,
+          )
+        : [
+            `▸ ${live.length} jobs · ${elapsed(live[0])} · sandbox: ${live[0].sandboxLevel}`,
+          ];
     setWidget(context, rows);
     startTicker();
   };
@@ -677,9 +731,47 @@ export default function (pi: ExtensionAPI) {
     delete jobEnv.PI_REASONING_LEVEL;
     logDirectory = logDir();
     try {
-      const settings = pi.getSettings() as { shellPath?: string };
+      const settings = pi.getSettings() as {
+        shellPath?: string;
+        confinementLevel?: string;
+      };
       shellConfig = getShellConfig(settings.shellPath);
       shellError = undefined;
+      const rawLevel = settings.confinementLevel;
+      if (rawLevel === undefined || rawLevel === "none") {
+        confinementLevel = "none";
+        confinementPolicy = undefined;
+      } else if (rawLevel === "policy" || rawLevel === "kernel") {
+        confinementLevel = rawLevel;
+        // The level comes from the setting; the rest of the policy is the default sandbox
+        // policy (empty allow/deny lists, advisory), scoped to this session's cwd. Built
+        // inline so no runtime dependency is pulled when the level is "none".
+        confinementPolicy = {
+          level: rawLevel,
+          allowRead: [],
+          allowWrite: [],
+          denyRead: [],
+          denyWrite: [],
+          deniedDomains: [],
+          allowedDomains: [],
+          allowedCommands: [],
+          env: {},
+          denyEnv: [
+            "*TOKEN*",
+            "*KEY*",
+            "*SECRET*",
+            "*PASSWORD*",
+            "AWS_*",
+            "GITHUB_*",
+            "HEROKU_*",
+          ],
+          cwd: ctx.cwd,
+        };
+      } else {
+        // Unknown value: degrade to passthrough rather than run under a level we don't understand.
+        confinementLevel = "none";
+        confinementPolicy = undefined;
+      }
     } catch (error) {
       shellConfig = undefined;
       shellError = message(error);
@@ -693,6 +785,16 @@ export default function (pi: ExtensionAPI) {
     stopAll();
     if (uiContext) setWidget(uiContext, undefined);
     uiContext = undefined;
+    // Release any kernel-level sandbox resources held outside this process (srt-win.exe
+    // helpers and the session lock). Best-effort: a failure here must not stop shutdown.
+    if (confinementLevel !== "none") {
+      try {
+        const { shutdown } = await import("pi-confinement-core");
+        await shutdown();
+      } catch {
+        // Best-effort teardown.
+      }
+    }
   });
 
   pi.on("agent_start", async () => {
@@ -767,7 +869,7 @@ export default function (pi: ExtensionAPI) {
 
       let job: Job;
       try {
-        job = startJob(command, params.name?.trim() || shortName(command), ctx.cwd);
+        job = await startJob(command, params.name?.trim() || shortName(command), ctx.cwd);
       } catch (error) {
         return {
           content: [{ type: "text", text: `Could not start the job: ${message(error)}` }],
@@ -900,7 +1002,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   const view = async (job: Job, ctx: ExtensionCommandContext): Promise<void> => {
-    await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
+    await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
       // null follows the tail as output arrives; a number pins the top visible line.
       let scrollTop: number | null = null;
       let confirmKill = false;
@@ -913,12 +1015,18 @@ export default function (pi: ExtensionAPI) {
         scrollTop = target >= maxTop ? null : target;
         tui.requestRender();
       };
+      const upKey = keybindings.getKeys("tui.select.up")[0] ?? "up";
+      const downKey = keybindings.getKeys("tui.select.down")[0] ?? "down";
+      const pageUpKey = keybindings.getKeys("tui.select.pageUp")[0] ?? "pageUp";
+      const pageDownKey = keybindings.getKeys("tui.select.pageDown")[0] ?? "pageDown";
+      const footLine = `${upKey}/${downKey} scroll · ${pageUpKey}/${pageDownKey} page · end follow · x stop · q close`;
       // Only while this screen is open, and disposed with it.
       const timer = setInterval(() => tui.requestRender(), 1000);
       timer.unref?.();
       return {
         dispose: () => clearInterval(timer),
         invalidate() {},
+        capturesViewportInput: true,
         handleInput(data: string) {
           if (confirmKill) {
             confirmKill = false;
@@ -930,10 +1038,10 @@ export default function (pi: ExtensionAPI) {
             confirmKill = true;
             return tui.requestRender();
           }
-          if (matchesKey(data, Key.up)) return scroll(-1);
-          if (matchesKey(data, Key.down)) return scroll(1);
-          if (matchesKey(data, Key.pageUp)) return scroll(-pageHeight());
-          if (matchesKey(data, Key.pageDown)) return scroll(pageHeight());
+          if (keybindings.matches(data, "tui.select.up")) return scroll(-1);
+          if (keybindings.matches(data, "tui.select.down")) return scroll(1);
+          if (keybindings.matches(data, "tui.select.pageUp")) return scroll(-pageHeight());
+          if (keybindings.matches(data, "tui.select.pageDown")) return scroll(pageHeight());
           if (matchesKey(data, Key.end)) {
             scrollTop = null;
             return tui.requestRender();
@@ -947,7 +1055,7 @@ export default function (pi: ExtensionAPI) {
           const head = `${job.id} (${job.name}) · ${state(job)} · ${elapsed(job)}`;
           const foot = confirmKill
             ? "press x again to stop this job, any other key cancels"
-            : "↑↓ scroll · pgup/pgdn page · end follow · x stop · q close";
+            : footLine;
           return [
             truncateToWidth(theme.fg("accent", head), width),
             ...lines.slice(top, top + height).map((line) => truncateToWidth(line, width)),

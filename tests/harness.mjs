@@ -10,6 +10,7 @@
 import assert from "node:assert";
 import { registerHooks } from "node:module";
 import { spawnSync } from "node:child_process";
+import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
@@ -73,6 +74,22 @@ const stubs = {
   typebox: `
     const pass = (options) => options ?? {};
     export const Type = { Object: pass, String: pass, Number: pass, Optional: pass };
+  `,
+  /** Headless stand-in for the optional peer `pi-confinement-core`.
+   *
+   * Node refuses to strip types of `.ts` files shipped under `node_modules`, so the real
+   * package cannot be loaded by `node tests/harness.mjs`; it is stubbed here. The extension
+   * only imports it when `confinementLevel` is not "none". At level "policy" the real
+   * provider is an advisory pass-through (same command and args, `describe: "policy"`),
+   * and the kernel level names itself "srt (fs+net)" — this stub mirrors that contract so
+   * the extension's sandbox wiring (startJob wrap, level in the wake message and widget,
+   * kill of the wrapper, shutdown teardown) is exercised for real.
+   */
+  "pi-confinement-core": `
+    export async function wrapSpawn(spec, policy) {
+      return { ...spec, describe: policy.level === "kernel" ? "srt (fs+net)" : "policy" };
+    }
+    export async function shutdown() {}
   `,
 };
 
@@ -151,7 +168,7 @@ function makeContext() {
           },
         };
         const theme = { fg: (_color, text) => text };
-        const keybindings = { matches: () => false };
+        const keybindings = new KeybindingsManager(TUI_KEYBINDINGS);
         let finish = () => {};
         const closed = new Promise((resolve) => {
           finish = resolve;
@@ -194,7 +211,7 @@ function makePi(ctx) {
       messages.push({ message, options });
     },
     getSettings() {
-      return { shellPath: process.env.PI_TEST_SHELL };
+      return { shellPath: process.env.PI_TEST_SHELL, confinementLevel: process.env.PI_TEST_CONFINEMENT };
     },
     async emit(event, payload = {}) {
       for (const handler of handlers.get(event) ?? []) await handler(payload, ctx);
@@ -831,6 +848,32 @@ await scenario("47. /bgjob reports state instead of opening a viewer without a t
     "the job list is reported as a notice",
   );
   await pi.call("bgjob_kill", { id: "job1" });
+});
+
+await scenario("48. sandboxed job wakes with its level; kill reaches grandchild through wrapper", async () => {
+  process.env.PI_TEST_CONFINEMENT = "policy";
+  try {
+    const { pi } = await boot();
+    const pidFile = join(tmp, "sandbox-grandchild.pid");
+    rmSync(pidFile, { force: true });
+
+    // Job 1: runs longer than the 3 s fast path, so it is reported through a wake-up that
+    // must carry the sandbox level.
+    await pi.call("bgjob_run", { command: "sleep 4", name: "sg1" });
+    assert.ok(await waitFor(() => pi.messages.length > 0, 15000), "a wake-up arrives");
+    assert.match(pi.messages[0].message.content, /sandbox: policy/, "the wake message names the sandbox level");
+
+    // Job 2: spawns a grandchild and keeps running -> killJob reaches the grandchild.
+    await pi.call("bgjob_run", { command: `sleep 300 & echo $! > ${JSON.stringify(pidFile)}; wait`, name: "sg2" });
+    assert.ok(await waitFor(() => existsSync(pidFile), 5000), "the grandchild wrote its pid");
+    const pid2 = Number(readFileSync(pidFile, "utf8").trim());
+    assert.ok(Number.isFinite(pid2) && pid2 > 0, "the pid is a number");
+    await pi.call("bgjob_kill", { id: "job2" });
+    assert.ok(await waitFor(async () => !(await alive(pid2)), 5000), `the grandchild ${pid2} is gone`);
+    assert.match(text(await pi.call("bgjob_status", { id: "job2" })), /killed/, "job2 is killed");
+  } finally {
+    delete process.env.PI_TEST_CONFINEMENT;
+  }
 });
 
 console.log(failures === 0 ? "\nall scenarios passed" : `\n${failures} scenario(s) failed`);
